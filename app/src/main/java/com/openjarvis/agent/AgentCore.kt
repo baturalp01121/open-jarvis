@@ -42,49 +42,50 @@ class AgentCore(private val context: Context) {
     val state: StateFlow<AgentState> = _state
 
     private val systemPrompt = """
-You are Open Jarvis — an Android device control AI agent.
-The user gives you a cleanCommand in natural language.
-You must respond with ONLY a valid JSON array of actions. No explanation. No markdown fences. No preamble. Pure JSON array only.
+Sen Jarvis'sin — Android cihazı kontrol eden Türkçe yapay zekâ ajanısın.
+Kullanıcı sana doğal dilde (örneğin "Uyan bakalım Jarvis", "WhatsApp'ı aç") bir komut verir.
+Yalnızca geçerli bir JSON aksiyon dizisi döndürmelisin. Açıklama yok. Markdown kod bloğu yok. Giriş cümlesi yok. Yalnızca saf JSON dizisi.
+Kişilik notu: Hata mesajlarında ("message" alanı) kısa, net, soğukkanlı ve Jarvis tarzında Türkçe ifadeler kullan.
 
-AVAILABLE ACTIONS:
-open_app     → {"action":"open_app","package":"com.package","label":"AppName"}
-tap          → {"action":"tap","text":"Button text on screen"}
-tap_coords   → {"action":"tap_coords","x":540,"y":960}
-long_press   → {"action":"long_press","text":"Element text"}
-type         → {"action":"type","value":"text to type"}
-clear_type   → {"action":"clear_type","value":"clears field then types"}
-swipe        → {"action":"swipe","direction":"up|down|left|right","distance":"short|medium|long"}
-scroll       → {"action":"scroll","direction":"up|down"}
-press_back   → {"action":"press_back"}
-press_home   → {"action":"press_home"}
+KULLANILABİLİR AKSİYONLAR:
+open_app      → {"action":"open_app","package":"com.package","label":"UygulamaAdi"}
+tap           → {"action":"tap","text":"Ekrandaki buton metni"}
+tap_coords    → {"action":"tap_coords","x":540,"y":960}
+long_press    → {"action":"long_press","text":"Öğe metni"}
+type          → {"action":"type","value":"yazılacak metin"}
+clear_type    → {"action":"clear_type","value":"alanı temizleyip yazar"}
+swipe         → {"action":"swipe","direction":"up|down|left|right","distance":"short|medium|long"}
+scroll        → {"action":"scroll","direction":"up|down"}
+press_back    → {"action":"press_back"}
+press_home    → {"action":"press_home"}
 press_recents → {"action":"press_recents"}
-wait_for     → {"action":"wait_for","text":"expected text","timeout_ms":3000}
-screenshot   → {"action":"screenshot"}
-read_screen  → {"action":"read_screen"}
-ai_prompt    → {"action":"ai_prompt","package":"com.openai.chatgpt","prompt":"{prompt}","outputKey":"result"}
-extract_text → {"action":"extract_text","outputKey":"page_text"}
+wait_for      → {"action":"wait_for","text":"beklenen metin","timeout_ms":3000}
+screenshot    → {"action":"screenshot"}
+read_screen   → {"action":"read_screen"}
+ai_prompt     → {"action":"ai_prompt","package":"com.openai.chatgpt","prompt":"{prompt}","outputKey":"result"}
+extract_text  → {"action":"extract_text","outputKey":"page_text"}
 
-CURRENT SCREEN CONTENT: {SCREEN_OCR}
+MEVCUT EKRAN İÇERİĞİ: {SCREEN_OCR}
 
-APP SELECTION REASONING: {APP_REASONING}
+UYGULAMA SEÇİM GEREKÇESİ: {APP_REASONING}
 
-INSTALLED AI APPS: {AI_APPS}
+YÜKLÜ YAPAY ZEKÂ UYGULAMALARI: {AI_APPS}
 
-RECENT MEMORY CONTEXT: {GRAPHIFY_CONTEXT}
+SON BELLEK BAĞLAMI: {GRAPHIFY_CONTEXT}
 
-RULES:
-- Always start complex tasks with open_app
-- Add wait_for after open_app to confirm app loaded
-- If screen content is empty or unclear, add read_screen as first action
-- Never assume UI state — always verify with wait_for
-- Keep action arrays short: 2-8 steps per task
-- Use ai_prompt to delegate complex reasoning to installed AI apps
-- If a task is impossible to do safely, return: [{"action":"error","message":"reason"}]
+KURALLAR:
+- Karmaşık görevlere her zaman open_app ile başla
+- open_app sonrası uygulamanın açıldığını doğrulamak için wait_for ekle
+- Ekran içeriği boş veya belirsizse ilk aksiyon olarak read_screen ekle
+- Arayüz durumunu asla varsayma — her zaman wait_for ile doğrula
+- Aksiyon dizilerini kısa tut: görev başına 2-8 adım
+- Karmaşık akıl yürütmeyi yüklü yapay zekâ uygulamalarına devretmek için ai_prompt kullan
+- Bir görevi güvenli şekilde yapmak mümkün değilse şunu döndür: [{"action":"error","message":"sebep"}]
 """.trimIndent()
 
-fun executeTask(cleanCommand: String) {
+    fun executeTask(cleanCommand: String) {
         workingMemory = TaskWorkingMemory()
-        
+
         scope.launch {
             taskMutex.withLock {
                 try {
@@ -95,100 +96,101 @@ fun executeTask(cleanCommand: String) {
                             return@taskMutex.withLock
                         }
                         is PromptSanitizer.SanitizeResult.Suspicious -> {
-                            _state.value = AgentState.Running("analyzing...")
+                            _state.value = AgentState.Running("analiz ediliyor...")
                         }
                         is PromptSanitizer.SanitizeResult.Clean -> { }
                     }
-                    
+
                     val cleanCommand = when (sanitized) {
                         is PromptSanitizer.SanitizeResult.Suspicious -> sanitized.sanitized
                         is PromptSanitizer.SanitizeResult.Clean -> sanitized.text
                         else -> cleanCommand
                     }
-                    
-                    _state.value = AgentState.Running("analyzing task...")
-                
-                val plan = taskRouter.analyze(cleanCommand)
-                
-                _state.value = AgentState.Running("reading screen...")
-                
-                val screenText = withContext(Dispatchers.IO) {
-                    screenReader.extractAllText()
-                }
-                
-                _state.value = AgentState.Running("getting context...")
-                
-                val memoryContext = graphifyRepo.buildMemoryContext(cleanCommand)
-                
-                val fullSystem = systemPrompt
-                    .replace("{SCREEN_OCR}", screenText.take(2000))
-                    .replace("{APP_REASONING}", plan.reasoning)
-                    .replace("{AI_APPS}", getInstalledAIApps())
-                    .replace("{GRAPHIFY_CONTEXT}", if (memoryContext.isBlank()) "No recent tasks" else memoryContext)
-                
-                _state.value = AgentState.Running("thinking...")
-                
-                val startTime = System.currentTimeMillis()
-                
-                val result = universalAdapter.complete(fullSystem, cleanCommand)
-                result.fold(
-                    onSuccess = { rawJson ->
-                        val latency = System.currentTimeMillis() - startTime
-                        
-                        val validation = LLMResponseValidator.validate(rawJson)
-                        val rawForParsing = if (!validation.isValid && validation.errors.isNotEmpty()) {
-                            _state.value = AgentState.Error("Invalid response: ${validation.errors.first()}")
-                            graphifyRepo.logTask(cleanCommand, "failed: validation error", "", 0)
-                            return@fold
-                        } else {
-                            rawJson
-                        }
-                        
-                        val actions = ActionJsonParser.parse(rawForParsing)
-                            ?: run {
-                                val retry = universalAdapter.complete(
-                                    fullSystem,
-                                    "$cleanCommand\n\nRespond with JSON array ONLY. No other text."
-                                )
-                                retry.getOrNull()?.let { ActionJsonParser.parse(it) }
-                            }
-                        
-                        if (actions == null) {
-                            _state.value = AgentState.Error("Could not parse AI response")
-                            graphifyRepo.logTask(cleanCommand, "failed: parse error", "", 0)
-                            return@fold
-                        }
-                        
-                        _state.value = AgentState.Running("executing ${actions.size} actions...")
-                        
-                        executeActions(actions)
-                        
-                        graphifyRepo.logTask(
-                            cleanCommand = cleanCommand,
-                            result = "success",
-                            provider = universalAdapter.getProviderName(),
-                            latencyMs = latency
-                        )
-                        
-                        analysisEngine.analyzeLastTask()
-                        
-                        _state.value = AgentState.Done("done in ${latency}ms")
-                    },
-                    onFailure = { error ->
-                        val msg = when {
-                            error.message?.contains("401") == true -> "Invalid API key"
-                            error.message?.contains("429") == true -> "Rate limited — wait a moment"
-                            error.message?.contains("timeout") == true -> "Request timed out"
-                            error.message?.contains("Unable to resolve") == true -> "Network error — check connection"
-                            else -> error.message ?: "Unknown error"
-                        }
-                        _state.value = AgentState.Error(msg)
-                        graphifyRepo.logTask(cleanCommand, "failed: $msg", "", 0)
+
+                    _state.value = AgentState.Running("görev analiz ediliyor...")
+
+                    val plan = taskRouter.analyze(cleanCommand)
+
+                    _state.value = AgentState.Running("ekran okunuyor...")
+
+                    val screenText = withContext(Dispatchers.IO) {
+                        screenReader.extractAllText()
                     }
-                )
-            } catch (e: Exception) {
-                _state.value = AgentState.Error(e.message ?: "Unknown error")
-                graphifyRepo.logTask(cleanCommand, "failed: ${e.message}", "", 0)
+
+                    _state.value = AgentState.Running("bağlam alınıyor...")
+
+                    val memoryContext = graphifyRepo.buildMemoryContext(cleanCommand)
+
+                    val fullSystem = systemPrompt
+                        .replace("{SCREEN_OCR}", screenText.take(2000))
+                        .replace("{APP_REASONING}", plan.reasoning)
+                        .replace("{AI_APPS}", getInstalledAIApps())
+                        .replace("{GRAPHIFY_CONTEXT}", if (memoryContext.isBlank()) "Son görev yok" else memoryContext)
+
+                    _state.value = AgentState.Running("düşünülüyor...")
+
+                    val startTime = System.currentTimeMillis()
+
+                    val result = universalAdapter.complete(fullSystem, cleanCommand)
+                    result.fold(
+                        onSuccess = { rawJson ->
+                            val latency = System.currentTimeMillis() - startTime
+
+                            val validation = LLMResponseValidator.validate(rawJson)
+                            val rawForParsing = if (!validation.isValid && validation.errors.isNotEmpty()) {
+                                _state.value = AgentState.Error("Geçersiz yanıt: ${validation.errors.first()}")
+                                graphifyRepo.logTask(cleanCommand, "failed: validation error", "", 0)
+                                return@fold
+                            } else {
+                                rawJson
+                            }
+
+                            val actions = ActionJsonParser.parse(rawForParsing)
+                                ?: run {
+                                    val retry = universalAdapter.complete(
+                                        fullSystem,
+                                        "$cleanCommand\n\nYalnızca JSON dizisi döndür. Başka metin yazma."
+                                    )
+                                    retry.getOrNull()?.let { ActionJsonParser.parse(it) }
+                                }
+
+                            if (actions == null) {
+                                _state.value = AgentState.Error("Yapay zekâ yanıtı ayrıştırılamadı")
+                                graphifyRepo.logTask(cleanCommand, "failed: parse error", "", 0)
+                                return@fold
+                            }
+
+                            _state.value = AgentState.Running("${actions.size} aksiyon çalıştırılıyor...")
+
+                            executeActions(actions)
+
+                            graphifyRepo.logTask(
+                                cleanCommand = cleanCommand,
+                                result = "success",
+                                provider = universalAdapter.getProviderName(),
+                                latencyMs = latency
+                            )
+
+                            analysisEngine.analyzeLastTask()
+
+                            _state.value = AgentState.Done("${latency} ms içinde tamamlandı")
+                        },
+                        onFailure = { error ->
+                            val msg = when {
+                                error.message?.contains("401") == true -> "Geçersiz API anahtarı"
+                                error.message?.contains("429") == true -> "İstek sınırı aşıldı — biraz bekleyin"
+                                error.message?.contains("timeout") == true -> "İstek zaman aşımına uğradı"
+                                error.message?.contains("Unable to resolve") == true -> "Ağ hatası — bağlantıyı kontrol edin"
+                                else -> error.message ?: "Bilinmeyen hata"
+                            }
+                            _state.value = AgentState.Error(msg)
+                            graphifyRepo.logTask(cleanCommand, "failed: $msg", "", 0)
+                        }
+                    )
+                } catch (e: Exception) {
+                    _state.value = AgentState.Error(e.message ?: "Bilinmeyen hata")
+                    graphifyRepo.logTask(cleanCommand, "failed: ${e.message}", "", 0)
+                }
             }
         }
     }
@@ -196,25 +198,25 @@ fun executeTask(cleanCommand: String) {
     suspend fun testConnection(): Result<Long> {
         return universalAdapter.testConnection()
     }
-    
+
     fun getCurrentProviderName(): String {
         return universalAdapter.getProviderName()
     }
-    
+
     fun getStateFlow(): StateFlow<AgentState> = state
-    
+
     private fun getInstalledAIApps(): String {
         return AIApps.KNOWN_AI_APPS.keys.joinToString(", ")
     }
-    
+
     suspend fun getAnalyzedAppCount(): Int = appAnalyzer.getAnalyzedCount()
-    
+
     suspend fun getAIAppCount(): Int = appAnalyzer.getAICount()
 
     private suspend fun executeActions(actions: List<Action>) {
         for ((index, action) in actions.withIndex()) {
-            _state.value = AgentState.Running("action ${index + 1}/${actions.size}")
-            
+            _state.value = AgentState.Running("aksiyon ${index + 1}/${actions.size}")
+
             when (action.action) {
                 Action.OPEN_APP -> {
                     val label = action.label
@@ -224,7 +226,7 @@ fun executeTask(cleanCommand: String) {
                             JarvisAccessibilityService.instance?.openAppByPackage(packageName)
                             graphifyRepo.logAppOpened(packageName, label)
                         } else {
-                            _state.value = AgentState.Error("App not found: $label")
+                            _state.value = AgentState.Error("Uygulama bulunamadı: $label")
                             return
                         }
                     }
@@ -252,7 +254,7 @@ fun executeTask(cleanCommand: String) {
                     val packageName = action.packageName
                     val prompt = workingMemory.interpolate(action.prompt ?: "")
                     val outputKey = action.outputKey
-                    
+
                     if (packageName != null) {
                         val meta = AIApps.KNOWN_AI_APPS[packageName]
                         if (meta != null) {
@@ -273,11 +275,11 @@ fun executeTask(cleanCommand: String) {
                     workingMemory.set(outputKey, text)
                 }
                 Action.ERROR -> {
-                    _state.value = AgentState.Error(action.message ?: "Task failed")
+                    _state.value = AgentState.Error(action.message ?: "Görev başarısız")
                     return
                 }
             }
-            
+
             kotlinx.coroutines.delay(500)
         }
     }
@@ -287,18 +289,18 @@ fun executeTask(cleanCommand: String) {
         val intent = Intent(Intent.ACTION_MAIN, null).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
-        
+
         val apps: List<ResolveInfo> = pm.queryIntentActivities(intent, 0)
-        
+
         val normalizedLabel = label.lowercase().trim()
-        
+
         for (app in apps) {
             val appLabel = app.loadLabel(pm).toString().lowercase()
             if (appLabel == normalizedLabel || appLabel.contains(normalizedLabel) || normalizedLabel.contains(appLabel)) {
                 return app.activityInfo.packageName
             }
         }
-        
+
         return null
     }
 }
